@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Programação Semanal Interativa (v4.14 Local)</title>
+    <title>Programação Semanal Interativa (v4.15 IndexedDB)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = { darkMode: 'class' }
@@ -416,13 +416,15 @@
         <div class="flex items-center gap-2">
             <button onclick="alternarDarkMode()" class="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-gray-800 text-xs font-semibold">🌙/☀️ Tema</button>
             <button onclick="instalarApp()" class="px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-xs font-bold">📱 Instalar</button>
-            <span class="px-2.5 py-1 rounded-lg bg-green-100 dark:bg-green-950 text-green-800 dark:text-green-300 text-[10px] font-extrabold shadow-sm">v4.14 Local</span>
+            <span class="px-2.5 py-1 rounded-lg bg-green-100 dark:bg-green-950 text-green-800 dark:text-green-300 text-[10px] font-extrabold shadow-sm">v4.15 IndexedDB</span>
             <button id="btnSalvarMov" onclick="salvarTudo()" class="px-3 py-1.5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-xs font-bold shadow-sm">💾 Salvar</button>
         </div>
     </div>
 
     <script>
         const CHAVE = "programacao_dados_locais";
+        const IDB_NOME = 'prog_dados';
+        const IDB_STORE = 'kv';
         const DIAS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta"];
         const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
         const FREQ_PADRAO = [
@@ -438,6 +440,43 @@
         let arquivoHandle = null;
         let deferredPrompt = null;
         let elementoArrastado = null;
+        let dbDados = null;
+        let gravacaoPendente = Promise.resolve(true);
+
+        // ===== BANCO LOCAL (IndexedDB: aceita centenas de MB, ao contrário do localStorage) =====
+        function abrirDadosDB() {
+            return new Promise((res, rej) => {
+                const r = indexedDB.open(IDB_NOME, 1);
+                r.onupgradeneeded = () => r.result.createObjectStore(IDB_STORE);
+                r.onsuccess = () => res(r.result);
+                r.onerror = () => rej(r.error);
+            });
+        }
+
+        async function lerDadosDB() {
+            try {
+                dbDados = dbDados || await abrirDadosDB();
+                return await new Promise((res, rej) => {
+                    const q = dbDados.transaction(IDB_STORE).objectStore(IDB_STORE).get(CHAVE);
+                    q.onsuccess = () => res(q.result || null);
+                    q.onerror = () => rej(q.error);
+                });
+            } catch (e) {
+                console.error("Erro ao ler dados:", e);
+                return null;
+            }
+        }
+
+        async function gravarDadosDB(obj) {
+            dbDados = dbDados || await abrirDadosDB();
+            return new Promise((res, rej) => {
+                const tx = dbDados.transaction(IDB_STORE, 'readwrite');
+                tx.objectStore(IDB_STORE).put(obj, CHAVE);
+                tx.oncomplete = () => res(true);
+                tx.onerror = () => rej(tx.error);
+                tx.onabort = () => rej(tx.error);
+            });
+        }
 
         // ===== UTILITÁRIOS =====
         function mostrarToast(mensagem, tipo = 'sucesso') {
@@ -528,14 +567,17 @@
             };
         }
 
+        // Grava o estado no IndexedDB. Retorna a promessa em gravacaoPendente, que salvarTudo aguarda.
         function persistirLocal() {
-            try {
-                localStorage.setItem(CHAVE, JSON.stringify(estado));
-                return true;
-            } catch (e) {
-                console.error("Erro ao gravar no navegador:", e);
-                return false;
-            }
+            const copia = JSON.parse(JSON.stringify(estado));
+            gravacaoPendente = gravarDadosDB(copia)
+                .then(() => true)
+                .catch(e => {
+                    console.error("Erro ao gravar:", e);
+                    mostrarToast("❌ Não foi possível gravar no navegador.", "erro");
+                    return false;
+                });
+            return true;
         }
 
         // Copia a semana que está na tela para o estado, já limpa de resíduos visuais
@@ -571,13 +613,11 @@
         async function salvarTudo() {
             const anoAtual = semanaExibida.ano, semAtual = semanaExibida.sem;
             snapshotSemanaExibida();
-            const ok = persistirLocal();
+            persistirLocal();
+            const ok = await gravacaoPendente;
+            if (!ok) return;
             let noArquivo = false;
-            if (ok && arquivoHandle) noArquivo = await gravarArquivoLocal();
-            if (!ok) {
-                mostrarToast('❌ Não foi possível salvar.', 'erro');
-                return;
-            }
+            if (arquivoHandle) noArquivo = await gravarArquivoLocal();
             renderSemana(anoAtual, semAtual);
             movimentosPendentes = false;
             atualizarBotaoSalvar();
@@ -1743,13 +1783,21 @@ body { font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; ba
         }
 
         // ===== INICIALIZAÇÃO =====
-        function inicializar() {
+        async function inicializar() {
             document.getElementById('popTreinoInicio').valueAsDate = new Date();
             document.getElementById('popTreinoFim').valueAsDate = new Date();
             document.getElementById('popFeriadoData').valueAsDate = new Date();
 
-            carregarEstado();
+            // Dados do IndexedDB; se não houver ainda, usa os antigos do localStorage (migração)
+            const salvo = await lerDadosDB();
+            if (salvo) {
+                carregarEstado(salvo);
+            } else {
+                carregarEstado();
+            }
             persistirLocal();
+            const ok = await gravacaoPendente;
+            if (ok) localStorage.removeItem(CHAVE);
             atualizarCampoEmoji();
 
             const manifest = {
