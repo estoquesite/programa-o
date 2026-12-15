@@ -267,8 +267,8 @@
         <input type="file" id="inputArquivoAbrir" accept=".json,application/json" class="hidden" onchange="lerArquivoSelecionado(this)">
 
 
-        <!-- ATENÇÃO: próximos feriados e treinamentos, piscando -->
-        <div id="painelAvisos" class="print-hidden aviso-largo destaque-leve mt-4"></div>
+        <!-- ATENÇÃO: próximos feriados e treinamentos (a borda pisca só quando o evento está a até 10 dias) -->
+        <div id="painelAvisos" class="print-hidden aviso-largo mt-4"></div>
 
         <!-- ADICIONAR NOVO ITEM -->
         <div class="print-hidden bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 max-w-xl mx-auto mt-4 space-y-3">
@@ -818,11 +818,19 @@
             atualizarBotaoSalvar();
         }
 
-        // Feriados e treinamentos da semana aberta piscam de leve para chamar atenção
+        // Pisca só quando o evento estiver a até 10 dias (ou em curso)
+        const JANELA_PISCA = 10;
+        function devePiscar(n, emCurso = false) {
+            return emCurso || (n >= 0 && n <= JANELA_PISCA);
+        }
+
+        // Feriados e treinamentos piscam de leve só quando estão perto
         function marcarDestaques() {
             const cont = document.getElementById('weekGridContainer');
-            cont.querySelectorAll('[data-treino-id]').forEach(el => el.classList.add('destaque-leve'));
             cont.querySelectorAll('.day-card').forEach(card => {
+                if (!card.dataset.data) return;
+                if (!devePiscar(diasAte(card.dataset.data))) return;
+                card.querySelectorAll('[data-treino-id]').forEach(el => el.classList.add('destaque-leve'));
                 if ((card.dataset.eventoChave || '').startsWith('feriado:')) {
                     const bloco = card.querySelector('.tasks-container > div');
                     if (bloco) bloco.classList.add('destaque-leve');
@@ -1071,7 +1079,7 @@
                         <button onclick="alternarAvisos(true)" class="text-gray-400 hover:text-gray-600 font-bold text-sm" title="Recolher">✕</button>
                     </div>
                     ${itens.map(i => `
-                        <div class="aviso-chip ${classe(i.n)} aviso-${i.tipo} destaque-leve" onclick="irParaDataEvento('${i.data}')" title="Ir para a semana">
+                        <div class="aviso-chip ${classe(i.n)} aviso-${i.tipo}${devePiscar(i.n, i.emCurso) ? ' destaque-leve' : ''}" onclick="irParaDataEvento('${i.data}')" title="Ir para a semana">
                             <span>${i.titulo}<small>${i.sub}</small></span>
                             <span class="aviso-prazo">${rotulo(i.n, i.emCurso)}</span>
                         </div>`).join('')}
