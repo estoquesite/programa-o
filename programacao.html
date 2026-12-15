@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Programação Semanal Interativa (v4.16 IndexedDB)</title>
+    <title>Programação Semanal Interativa (v4.17 IndexedDB)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = { darkMode: 'class' }
@@ -203,11 +203,11 @@
                 <div class="flex items-center gap-3">
                     <div class="flex items-center gap-1.5">
                         <label class="text-xs font-bold text-gray-600 dark:text-gray-300">Ano:</label>
-                        <input type="number" id="inputAno" onchange="irParaSemanaDosCampos()" class="w-16 text-xs p-1.5 bg-gray-50 dark:bg-gray-900 border rounded-lg font-bold dark:text-white text-center">
+                        <input type="number" id="inputAno" onchange="irParaAnoDoCampo()" class="pisca-neon w-16 text-xs p-1.5 bg-gray-50 dark:bg-gray-900 rounded-lg font-bold dark:text-white text-center">
                     </div>
                     <div class="flex items-center gap-1.5">
                         <label class="text-xs font-bold text-gray-600 dark:text-gray-300">Semana:</label>
-                        <input type="number" id="inputNumSemana" min="1" max="53" onchange="irParaSemanaDosCampos()" class="w-14 text-xs p-1.5 bg-gray-50 dark:bg-gray-900 border rounded-lg font-bold dark:text-white text-center">
+                        <input type="number" id="inputNumSemana" min="1" max="53" onchange="irParaSemanaDosCampos()" class="pisca-neon w-14 text-xs p-1.5 bg-gray-50 dark:bg-gray-900 rounded-lg font-bold dark:text-white text-center">
                     </div>
                     <button onclick="irParaSemanaAtual()" class="bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 px-2.5 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-200 transition">🔄 Atual</button>
                 </div>
@@ -429,7 +429,7 @@
         <div class="flex items-center gap-2">
             <button onclick="alternarDarkMode()" class="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-gray-800 text-xs font-semibold">🌙/☀️ Tema</button>
             <button onclick="instalarApp()" class="px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-xs font-bold">📱 Instalar</button>
-            <span class="px-2.5 py-1 rounded-lg bg-green-100 dark:bg-green-950 text-green-800 dark:text-green-300 text-[10px] font-extrabold shadow-sm">v4.16 IndexedDB</span>
+            <span class="px-2.5 py-1 rounded-lg bg-green-100 dark:bg-green-950 text-green-800 dark:text-green-300 text-[10px] font-extrabold shadow-sm">v4.17 IndexedDB</span>
             <button id="btnSalvarMov" onclick="salvarTudo()" class="px-3 py-1.5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-xs font-bold shadow-sm">💾 Salvar</button>
         </div>
     </div>
@@ -817,18 +817,55 @@
             renderSemana(ano, sem);
         }
 
+        // Quantas semanas ISO tem o ano (52 ou 53)
+        function semanasNoAno(ano) {
+            const p = y => (y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400)) % 7;
+            return (p(ano) === 4 || p(ano - 1) === 3) ? 53 : 52;
+        }
+
+        // Mudou o ano: vai para a semana 1 desse ano
+        function irParaAnoDoCampo() {
+            const ano = parseInt(document.getElementById('inputAno').value) || semanaExibida.ano;
+            irParaSemana(ano, 1);
+        }
+
+        // Mudou a semana: respeita o limite real do ano (sem semana 53 em anos de 52)
         function irParaSemanaDosCampos() {
             const ano = parseInt(document.getElementById('inputAno').value) || semanaExibida.ano;
-            const sem = parseInt(document.getElementById('inputNumSemana').value) || semanaExibida.sem;
+            let sem = parseInt(document.getElementById('inputNumSemana').value) || semanaExibida.sem;
+            sem = Math.min(Math.max(sem, 1), semanasNoAno(ano));
             irParaSemana(ano, sem);
         }
 
-        function irParaSemanaAtual() {
+        // Semana que deve estar aberta agora: na sexta, sábado e domingo já é a próxima
+        function semanaAlvoAtual() {
             const hoje = new Date();
             const base = new Date(hoje);
             if (hoje.getDay() === 5 || hoje.getDay() === 6 || hoje.getDay() === 0) base.setDate(hoje.getDate() + 3);
             const info = dataParaSemana(base);
-            irParaSemana(info.ano, info.sem);
+            return { ano: info.ano, sem: info.sem };
+        }
+
+        function irParaSemanaAtual() {
+            const alvo = semanaAlvoAtual();
+            alvoAutoAnterior = `${alvo.ano}-${alvo.sem}`;
+            irParaSemana(alvo.ano, alvo.sem);
+        }
+
+        // Se o app ficar aberto e a semana-alvo mudar (sexta), avança sozinho,
+        // desde que a pessoa ainda esteja na semana anterior
+        let alvoAutoAnterior = null;
+        function verificarAvancoAutomatico() {
+            const alvo = semanaAlvoAtual();
+            const chave = `${alvo.ano}-${alvo.sem}`;
+            if (alvoAutoAnterior === null) { alvoAutoAnterior = chave; return; }
+            if (chave === alvoAutoAnterior) return;
+            const exibida = `${semanaExibida.ano}-${semanaExibida.sem}`;
+            if (exibida === alvoAutoAnterior) {
+                irParaSemana(alvo.ano, alvo.sem);
+                mostrarToast(`📅 Avançou para a Semana ${alvo.sem}`, 'info');
+            }
+            alvoAutoAnterior = chave;
         }
 
         // Ao escolher uma data, vai para a semana dela e mantém a data escolhida no campo
@@ -1827,6 +1864,10 @@ body { font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; ba
         }
 
         inicializar();
+
+        // Confere a cada minuto e ao voltar para a aba (ex.: sexta de manhã com o app aberto)
+        setInterval(verificarAvancoAutomatico, 60000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) verificarAvancoAutomatico(); });
     </script>
 </body>
 </html>
