@@ -9,6 +9,7 @@
         tailwind.config = { darkMode: 'class' }
     </script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <link id="pwa-manifest" rel="manifest" href="">
     <style>
         :root {
@@ -227,6 +228,9 @@
                 <button onclick="exportarBackupCompleto()" class="bg-teal-700 hover:bg-teal-800 text-white px-2 py-0.5 rounded-md text-[10px] font-bold shadow-sm transition" title="Baixa um arquivo com TODAS as semanas, para enviar a outra pessoa">📦 Exportar tudo (backup)</button>
                 <button onclick="abrirArquivoDoComputador()" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-800 px-2 py-0.5 rounded-md text-[10px] font-bold transition">📂 Abrir arquivo</button>
                 <button onclick="exportarParaExcelTabelaVale()" class="bg-blue-700 hover:bg-blue-800 text-white px-2 py-0.5 rounded-md text-[10px] font-bold shadow-sm transition">📊 Exportar Excel (Padrão Vale)</button>
+                <button onclick="document.getElementById('inputModeloVale').click()" class="bg-blue-100 hover:bg-blue-200 text-blue-800 px-2 py-0.5 rounded-md text-[10px] font-bold transition">📎 Modelo Excel</button>
+                <input type="file" id="inputModeloVale" accept=".xlsx" class="hidden" onchange="salvarModeloVale(this)">
+                <span id="rotuloModeloVale" class="text-[10px] font-bold text-blue-800 dark:text-blue-300 self-center"></span>
                 <button onclick="imprimirProgramacao()" class="bg-gray-700 hover:bg-gray-800 text-white px-2 py-0.5 rounded-md text-[10px] font-bold shadow-sm transition">🖨️ Imprimir</button>
                 <button onclick="limparTudo()" class="bg-red-100 hover:bg-red-200 text-red-700 dark:bg-red-950 dark:text-red-300 px-2 py-0.5 rounded-md text-[10px] font-bold transition">🗑️ Limpar</button>
             </div>
@@ -643,10 +647,13 @@
         }
 
         // ===== BACKUP COMPLETO =====
-        function exportarBackupCompleto() {
+        async function exportarBackupCompleto() {
             snapshotSemanaExibida();
             persistirLocal();
-            const blob = new Blob([JSON.stringify(estado, null, 2)], { type: 'application/json' });
+            const backup = { ...estado };
+            const bufModelo = await idbKvGet(CHAVE_MODELO_VALE);
+            if (bufModelo) backup.modelo = { nome: await idbKvGet(CHAVE_MODELO_NOME), dados: bufferParaBase64(bufModelo) };
+            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
@@ -662,6 +669,7 @@
             if (!dados || typeof dados !== 'object' || !dados.semanas) {
                 throw new Error('formato inválido');
             }
+            if (dados.modelo) restaurarModeloDoBackup(dados.modelo);
             carregarEstado(dados);
             persistirLocal();
             atualizarCampoEmoji();
@@ -1632,32 +1640,197 @@
         }
 
         // ===== EXPORTAÇÃO E IMPRESSÃO =====
-        function exportarParaExcelTabelaVale() {
-            const semana = semanaExibida.sem;
-            let csv = "\uFEFFITEM;OS;Área Responsável;Atividade;Local de execução;Sala/Equipamento;Data de execução;Dia da Semana;Tem Bloqueio elétrico?;Tem Bloqueio mecânico?;Tem PTS?;Tem solicitação ao almoxarifado;Necessidade de Recurso (Equip. moveis)?\n";
-            const diasMap = { "Segunda": "segunda-feira", "Terça": "terça-feira", "Quarta": "quarta-feira", "Quinta": "quinta-feira", "Sexta": "sexta-feira" };
+        // ===== EXPORTAÇÃO NO MODELO EXCEL (PROGRAMAÇÃO_SEMANAL) =====
+        const CHAVE_MODELO_VALE = 'modelo_excel_vale';
 
-            document.querySelectorAll('.day-card').forEach(card => {
-                const diaSemanaStr = diasMap[card.dataset.diaNome] || card.dataset.diaNome.toLowerCase();
-                const dataExec = card.querySelector('.day-title small') ? card.querySelector('.day-title small').innerText : '';
-                const recursos = [...card.querySelectorAll('.resource-tag .item-text')]
-                    .map(el => limparSimbolosTexto(el.innerText.trim())).filter(Boolean);
+        function xmlEsc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+        }
 
-                card.querySelectorAll('.task-box, .tarefa-extra-box, .treinamento-box').forEach(box => {
-                    const el = box.querySelector('.item-text');
-                    const atividade = limparSimbolosTexto(el ? el.innerText.trim() : '');
-                    csv += `1;;ALMOXARIFADO;"${atividade}";;;"${dataExec}";"${diaSemanaStr}";NÃO;NÃO;NÃO;NÃO;"${recursos.join(', ')}"\n`;
+        // Data ISO (AAAA-MM-DD) para número de série do Excel
+        function serialExcel(iso) {
+            const [y, m, d] = iso.split('-').map(Number);
+            return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
+        }
+
+        // Uma linha por atividade; os recursos do dia vão junto, como no modelo
+        function montarLinhasVale() {
+            const linhas = [];
+            document.querySelectorAll('#weekGridContainer .day-card').forEach(card => {
+                if (!card.dataset.data || diaBloqueado(card)) return;
+                const recursos = [...card.querySelectorAll('.day-resources .resource-tag .item-text')]
+                    .map(el => limparSimbolosTexto(el.textContent)).filter(Boolean).join(', ');
+                card.querySelectorAll('.tasks-container > .task-box, .tasks-container > .tarefa-extra-box, .tasks-container > .treinamento-box').forEach(box => {
+                    const txt = box.querySelector('.item-text');
+                    const desc = limparSimbolosTexto(txt ? txt.textContent : '');
+                    if (desc) linhas.push({ data: card.dataset.data, desc, recursos });
                 });
             });
+            return linhas;
+        }
 
-            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = `PROGRAMACAO_SEMANAL_SEMANA_${semana}_VALE.csv`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            mostrarToast("📊 Exportado para Excel (Padrão Vale)!");
+        // Data como texto DD/MM/AAAA: aparece igual em qualquer visualizador do Excel
+        function dataBR(iso) {
+            const [y, m, d] = iso.split('-');
+            return `${d}/${m}/${y}`;
+        }
+
+        // Dia da semana como número (1 = domingo ... 7 = sábado), igual ao WEEKDAY do Excel: as cores do modelo dependem disso
+        function diaSemanaNumero(iso) {
+            const [y, m, d] = iso.split('-').map(Number);
+            return new Date(y, m - 1, d).getDay() + 1;
+        }
+
+        // Troca o conteúdo da aba Programação, mantendo estilos, mesclagens e layout
+        function preencherPlanilhaVale(xml, sem, linhas) {
+            // Título: "PROGRAMAÇÃO SEMANAL - SEMANA n" (A2), mantendo o estilo original
+            xml = xml.replace(/<c r="A2" s="(\d+)"[^>]*?(?:\/>|>[\s\S]*?<\/c>)/, (_, s) =>
+                `<c r="A2" s="${s}" t="inlineStr"><is><t>${xmlEsc('PROGRAMAÇÃO SEMANAL - SEMANA ' + sem)}</t></is></c>`);
+
+            // Remove as linhas de dados antigas (a partir da linha 4); cabeçalho fica
+            xml = xml.replace(/<row r="(\d+)"[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g, (m, n) => Number(n) >= 4 ? '' : m);
+
+            const txt = (ref, s, t) => `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(t)}</t></is></c>`;
+            const ultima = 3 + linhas.length;
+            const linhasXml = linhas.map((l, i) => {
+                const r = i + 4;
+                return `<row r="${r}" spans="1:26" ht="32.25" customHeight="1">` +
+                    `<c r="A${r}" s="16"><v>1</v></c><c r="B${r}" s="16"/>` +
+                    txt(`C${r}`, 30, 'ALMOXARIFADO ') +
+                    txt(`D${r}`, 15, l.desc) +
+                    `<c r="E${r}" s="31"/><c r="F${r}" s="33"/>` +
+                    txt(`G${r}`, 32, dataBR(l.data)) +
+                    `<c r="H${r}" s="29"><v>${diaSemanaNumero(l.data)}</v></c>` +
+                    `<c r="I${r}" s="29"><f>_xlfn.CONCAT(E${r},"-",G${r})</f></c>` +
+                    txt(`J${r}`, 30, 'NÃO') + txt(`K${r}`, 9, 'NÃO') + txt(`L${r}`, 9, 'NÃO') + txt(`M${r}`, 9, 'NÃO') +
+                    (l.recursos ? txt(`N${r}`, 15, l.recursos) : `<c r="N${r}" s="15"/>`) +
+                    `<c r="O${r}" s="9"/><c r="P${r}" s="9"/><c r="Q${r}" s="27"/>` +
+                    ['R','S','T','U','V','W','X','Y'].map(c => `<c r="${c}${r}" s="30"/>`).join('') +
+                    `<c r="Z${r}" s="45"/></row>`;
+            }).join('');
+            xml = xml.replace('</sheetData>', linhasXml + '</sheetData>');
+            xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="A1:Z${Math.max(22, ultima)}"/>`);
+            if (linhas.length) xml = xml.replace(/<autoFilter ref="A3:Q\d+"/, `<autoFilter ref="A3:Q${ultima}"`);
+            return xml;
+        }
+
+        async function gerarExcelVale(buf, sem, linhas) {
+            const zip = await JSZip.loadAsync(buf);
+            const caminho = 'xl/worksheets/sheet1.xml';
+            zip.file(caminho, preencherPlanilhaVale(await zip.file(caminho).async('string'), sem, linhas));
+            // Cadeia de cálculo antiga não pode ficar (as fórmulas mudaram): o Excel recria ao abrir
+            zip.remove('xl/calcChain.xml');
+            const rels = await zip.file('xl/_rels/workbook.xml.rels').async('string');
+            zip.file('xl/_rels/workbook.xml.rels', rels.replace(/<Relationship [^>]*calcChain[^>]*\/>/, ''));
+            const ct = await zip.file('[Content_Types].xml').async('string');
+            zip.file('[Content_Types].xml', ct.replace(/<Override [^>]*calcChain[^>]*\/>/, ''));
+            const wb = await zip.file('xl/workbook.xml').async('string');
+            zip.file('xl/workbook.xml', wb.replace(/<calcPr\b/, '<calcPr fullCalcOnLoad="1"'));
+            return zip.generateAsync({ type: 'blob', compression: 'DEFLATE',
+                mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        }
+
+        async function idbKvSet(chave, valor) {
+            dbDados = dbDados || await abrirDadosDB();
+            return new Promise((res, rej) => {
+                const tx = dbDados.transaction(IDB_STORE, 'readwrite');
+                tx.objectStore(IDB_STORE).put(valor, chave);
+                tx.oncomplete = () => res(true);
+                tx.onerror = () => rej(tx.error);
+            });
+        }
+
+        async function idbKvGet(chave) {
+            dbDados = dbDados || await abrirDadosDB();
+            return new Promise((res, rej) => {
+                const q = dbDados.transaction(IDB_STORE).objectStore(IDB_STORE).get(chave);
+                q.onsuccess = () => res(q.result || null);
+                q.onerror = () => rej(q.error);
+            });
+        }
+
+        const CHAVE_MODELO_NOME = 'modelo_excel_vale_nome';
+
+        async function atualizarRotuloModelo() {
+            const el = document.getElementById('rotuloModeloVale');
+            if (!el) return;
+            const nome = await idbKvGet(CHAVE_MODELO_NOME);
+            el.textContent = nome ? `Modelo: ${nome}` : 'Nenhum modelo escolhido';
+        }
+
+        // Confere se o arquivo tem a aba "Programação" (senão a exportação não funciona)
+        async function validarModeloVale(buf) {
+            const zip = await JSZip.loadAsync(buf);
+            const wb = await zip.file('xl/workbook.xml').async('string');
+            if (!wb.includes('name="Programação"') || !zip.file('xl/worksheets/sheet1.xml')) {
+                throw new Error('Esse arquivo não tem a aba "Programação".');
+            }
+        }
+
+        function bufferParaBase64(buf) {
+            const bytes = new Uint8Array(buf);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+        }
+
+        function base64ParaBuffer(b64) {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes.buffer;
+        }
+
+        async function restaurarModeloDoBackup(modelo) {
+            if (!modelo || !modelo.dados) return;
+            await idbKvSet(CHAVE_MODELO_VALE, base64ParaBuffer(modelo.dados));
+            await idbKvSet(CHAVE_MODELO_NOME, modelo.nome || 'modelo.xlsx');
+            atualizarRotuloModelo();
+        }
+
+        // Guarda o modelo Excel escolhido pelo usuário (uma vez) e já exporta
+        async function salvarModeloVale(input) {
+            const arq = input.files[0];
+            input.value = '';
+            if (!arq) return;
+            try {
+                const buf = await arq.arrayBuffer();
+                await validarModeloVale(buf);
+                await idbKvSet(CHAVE_MODELO_VALE, buf);
+                await idbKvSet(CHAVE_MODELO_NOME, arq.name);
+                atualizarRotuloModelo();
+                mostrarToast('✅ Modelo Excel guardado! Agora o Exportar usa essa planilha.');
+                exportarParaExcelTabelaVale();
+            } catch (e) {
+                const msg = e.message && e.message.includes('Programação') ? e.message : 'Esse arquivo não serve como modelo (precisa ser .xlsx com a aba "Programação").';
+                mostrarToast('❌ ' + msg, 'erro');
+            }
+        }
+
+        async function exportarParaExcelTabelaVale() {
+            const buf = await idbKvGet(CHAVE_MODELO_VALE);
+            if (!buf) {
+                mostrarToast('📎 Escolha uma vez a planilha PROGRAMAÇÃO_SEMANAL.xlsx.', 'aviso');
+                document.getElementById('inputModeloVale').click();
+                return;
+            }
+            snapshotSemanaExibida();
+            const sem = semanaExibida.sem;
+            const linhas = montarLinhasVale();
+            try {
+                const blob = await gerarExcelVale(buf, sem, linhas);
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `PROGRAMACAO_SEMANAL_SEMANA_${sem}.xlsx`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+                mostrarToast(`📊 Excel da Semana ${sem} baixado (${linhas.length} linhas)!`);
+            } catch (e) {
+                console.error(e);
+                mostrarToast('❌ Não foi possível gerar o Excel.', 'erro');
+            }
         }
 
         // ===== IMPRESSÃO LIMPA (A4 paisagem, sem barra de feriado/emenda, cores uniformes) =====
@@ -1887,6 +2060,7 @@ body { font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; ba
             const ok = await gravacaoPendente;
             if (ok) localStorage.removeItem(CHAVE);
             atualizarCampoEmoji();
+            atualizarRotuloModelo();
 
             const manifest = {
                 name: "Programação Semanal", short_name: "ProgSemanal", start_url: ".",
