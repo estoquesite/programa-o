@@ -1711,6 +1711,8 @@
             xml = xml.replace('</sheetData>', linhasXml + '</sheetData>');
             xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="A1:Z${Math.max(22, ultima)}"/>`);
             if (linhas.length) xml = xml.replace(/<autoFilter ref="A3:Q\d+"/, `<autoFilter ref="A3:Q${ultima}"`);
+            // As cores do dia (regras sobre H e I) cobrem só até a linha 15 no modelo: estende até a última linha
+            xml = xml.replace('<conditionalFormatting sqref="H4:I15">', `<conditionalFormatting sqref="H4:I${Math.max(15, ultima)}">`);
             return xml;
         }
 
